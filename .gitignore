@@ -10,11 +10,13 @@ dist/
 
 # State checkpoints
 state/
+state-test-tmp/
 
 # Logs and diagnostic reports
 logs/
 *.log
 npm-debug.log*
+runs-test-tmp/
 
 # Reference checkout / internal examples
 reference/

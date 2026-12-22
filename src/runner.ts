@@ -6,13 +6,14 @@ import {
 } from "@future-agi/omega-core";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
-import { createQueueTools, buildItemWorkflow, WorkItem, readEffects } from "./workflow.js";
+import { createQueueTools, buildItemWorkflow, WorkItem, readEffects, getEffectsFile } from "./workflow.js";
 import { loadConfig } from "./config.js";
 
 export interface RunnerOptions {
   stateDir?: string;
   runsDir?: string;
   demoMode?: boolean;
+  nightMode?: boolean;
 }
 
 export function getCheckpointFile(stateDir = "state") {
@@ -116,6 +117,17 @@ export class RunLogger {
     console.log(humanLine.trim());
   }
 
+  logHeartbeat(doneCount: number, leftCount: number) {
+    const { utc, ist } = this.formatTimes();
+    const message = `HEARTBEAT: items done = ${doneCount}, items left = ${leftCount}`;
+    const entry = { timestampUtc: utc, timestampIst: ist, runId: this.runId, event: "heartbeat", doneCount, leftCount };
+    appendFileSync(this.jsonlPath, JSON.stringify(entry) + "\n", "utf8");
+
+    const humanLine = `[${utc} | ${ist}] [run: ${this.runId}] ${message}\n`;
+    appendFileSync(this.logPath, humanLine, "utf8");
+    console.log(humanLine.trim());
+  }
+
   logResume(resumedItemIndex: number, stepName: string, completedItemsCount: number, completedStepsCount: number) {
     const { utc, ist } = this.formatTimes();
     const message = `resumed run ${this.runId} at item ${resumedItemIndex} step ${stepName}, skipped ${completedItemsCount} completed items and ${completedStepsCount} completed steps`;
@@ -132,12 +144,15 @@ export async function runQueue(items: WorkItem[], options: RunnerOptions = {}) {
   const stateDir = options.stateDir || "state";
   const runsDir = options.runsDir || "runs";
   const demoMode = options.demoMode || false;
+  const nightMode = options.nightMode || false;
 
   ensureDirs(stateDir, runsDir);
   const config = loadConfig();
 
   if (demoMode) {
     console.log(`[DEMO MODE] Work duration per item configured to DEMO_WORK_MS = ${config.demoWorkMs} ms (${(config.demoWorkMs / 1000).toFixed(1)}s).`);
+  } else if (nightMode) {
+    console.log(`[NIGHT MODE] Work duration per item configured to NIGHT_WORK_MS = ${config.nightWorkMs} ms (${(config.nightWorkMs / 1000).toFixed(1)}s), total items: ${items.length}.`);
   }
 
   const saved = readSavedCheckpoint(stateDir);
@@ -146,7 +161,7 @@ export async function runQueue(items: WorkItem[], options: RunnerOptions = {}) {
   const logger = new RunLogger(runId, runsDir);
 
   const tools = new ToolRegistry();
-  for (const toolDef of createQueueTools(demoMode, stateDir, runId)) {
+  for (const toolDef of createQueueTools(demoMode || nightMode, stateDir, runId)) {
     tools.register(toolDef);
   }
 
@@ -169,39 +184,46 @@ export async function runQueue(items: WorkItem[], options: RunnerOptions = {}) {
     }
   }
 
-  for (let i = startIndex; i < items.length; i++) {
-    const item = items[i];
-    logger.logStep(item, "workflow", "started");
+  // Heartbeat interval: every 5 minutes (300,000 ms)
+  const heartbeatInterval = setInterval(() => {
+    const done = completedItemIds.length;
+    const left = items.length - done;
+    logger.logHeartbeat(done, left);
+  }, 300_000);
 
-    const prefixedItem = { ...item, id: `${runId}-${item.id}` };
-    const workflow = buildItemWorkflow(prefixedItem);
-    const loggedSteps = new Set<string>();
+  try {
+    for (let i = startIndex; i < items.length; i++) {
+      const item = items[i];
+      logger.logStep(item, "workflow", "started");
 
-    const runner = new AgentWorkflowRunner({
-      runtime,
-      onEvent: (event) => {
-        if (event.kind === "workflow.checkpointed") {
-          activeCheckpoint = event.checkpoint;
-          const finishedSteps = activeCheckpoint?.completedNodeIds?.length || 0;
-          saveCheckpointAtomic({
-            runId,
-            completedItemIds,
-            completedStepsCount: completedStepsCount + finishedSteps,
-            checkpoint: activeCheckpoint,
-          }, stateDir);
+      const prefixedItem = { ...item, id: `${runId}-${item.id}` };
+      const workflow = buildItemWorkflow(prefixedItem);
+      const loggedSteps = new Set<string>();
 
-          if (activeCheckpoint.completedNodeIds && activeCheckpoint.completedNodeIds.length > 0) {
-            const latestStep = activeCheckpoint.completedNodeIds[activeCheckpoint.completedNodeIds.length - 1];
-            if (latestStep && latestStep !== "input" && !loggedSteps.has(latestStep)) {
-              loggedSteps.add(latestStep);
-              logger.logStep(item, latestStep, "completed");
+      const runner = new AgentWorkflowRunner({
+        runtime,
+        onEvent: (event) => {
+          if (event.kind === "workflow.checkpointed") {
+            activeCheckpoint = event.checkpoint;
+            const finishedSteps = activeCheckpoint?.completedNodeIds?.length || 0;
+            saveCheckpointAtomic({
+              runId,
+              completedItemIds,
+              completedStepsCount: completedStepsCount + finishedSteps,
+              checkpoint: activeCheckpoint,
+            }, stateDir);
+
+            if (activeCheckpoint.completedNodeIds && activeCheckpoint.completedNodeIds.length > 0) {
+              const latestStep = activeCheckpoint.completedNodeIds[activeCheckpoint.completedNodeIds.length - 1];
+              if (latestStep && latestStep !== "input" && !loggedSteps.has(latestStep)) {
+                loggedSteps.add(latestStep);
+                logger.logStep(item, latestStep, "completed");
+              }
             }
           }
-        }
-      },
-    });
+        },
+      });
 
-    try {
       let result: any;
       if (activeCheckpoint && i === startIndex && saved?.runId === runId) {
         result = await runner.resume(workflow, { input: { id: prefixedItem.id, title: prefixedItem.title } }, { checkpoint: activeCheckpoint });
@@ -210,7 +232,6 @@ export async function runQueue(items: WorkItem[], options: RunnerOptions = {}) {
         result = await runner.run(workflow, { input: { id: prefixedItem.id, title: prefixedItem.title } });
       }
 
-      // Check result status and steps for failure or missing execution
       if (result && result.status !== "succeeded") {
         const errDetails = result.error ? String(result.error) : `Workflow status was ${result.status}`;
         logger.logStep(item, "workflow", "failed", errDetails);
@@ -227,7 +248,6 @@ export async function runQueue(items: WorkItem[], options: RunnerOptions = {}) {
         }
       }
 
-      // Add a check after each item: state/effects.jsonl must contain a "work" effect for that item, otherwise throw
       const effects = readEffects(stateDir);
       const uniqueKey = `${runId}:${prefixedItem.id}`;
       const hasWorkEffect = effects.some((e) => e.op === "work" && e.uniqueKey === uniqueKey);
@@ -247,12 +267,11 @@ export async function runQueue(items: WorkItem[], options: RunnerOptions = {}) {
       }, stateDir);
       activeCheckpoint = null;
       logger.logStep(item, "workflow", "succeeded");
-    } catch (err: any) {
-      logger.logStep(item, "workflow", "failed", err.message);
-      throw err;
     }
-  }
 
-  console.log(`All ${items.length} items successfully processed under run ID ${runId}.`);
-  return runId;
+    console.log(`All ${items.length} items successfully processed under run ID ${runId}.`);
+    return runId;
+  } finally {
+    clearInterval(heartbeatInterval);
+  }
 }

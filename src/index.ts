@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runQueue, readSavedCheckpoint } from "./runner.js";
 import { WorkItem, readEffects } from "./workflow.js";
+import { loadConfig } from "./config.js";
 
 const STATE_DIR = "state";
 const RUN_META_FILE = join(STATE_DIR, "run-meta.json");
@@ -21,6 +22,7 @@ const DEMO_ITEMS: WorkItem[] = Array.from({ length: 10 }, (_, i) => ({
 
 async function main() {
   const command = process.argv[2] || "start";
+  const config = loadConfig();
 
   if (command === "status") {
     console.log("=== Omega Queue Workflow Status ===");
@@ -53,6 +55,17 @@ async function main() {
   if (command === "demo") {
     console.log("Starting demo run (10 items, full DEMO_WORK_MS duration)...");
     await runQueue(DEMO_ITEMS, { stateDir: STATE_DIR, runsDir: "runs", demoMode: true });
+    return;
+  }
+
+  if (command === "night") {
+    const nightItemsCount = config.nightItems;
+    console.log(`Starting night run (${nightItemsCount} items, NIGHT_WORK_MS duration)...`);
+    const NIGHT_ITEMS: WorkItem[] = Array.from({ length: nightItemsCount }, (_, i) => ({
+      id: `night-item-${i + 1}`,
+      title: `Nightly background queue task number ${i + 1}`,
+    }));
+    await runQueue(NIGHT_ITEMS, { stateDir: STATE_DIR, runsDir: "runs", nightMode: true });
     return;
   }
 
