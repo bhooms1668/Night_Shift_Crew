@@ -1,0 +1,25 @@
+{
+  "name": "omega-agent-team-skeleton",
+  "version": "1.0.0",
+  "description": "Crash-safe Omega agent team workflow skeleton",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "start": "tsx src/index.ts start",
+    "demo": "tsx src/index.ts demo",
+    "demo:reset": "node -e \"import('node:fs').then(fs => { if (fs.existsSync('state')) fs.rmSync('state', { recursive: true, force: true }); console.log('State cleared for fresh demo.'); })\"",
+    "status": "tsx src/index.ts status",
+    "test": "node --test --import tsx/esm src/tests/**/*.test.ts"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "^1.9.0",
+    "@future-agi/omega-sdk": "^1.9.0",
+    "@future-agi/omega-memory": "^1.9.0",
+    "dotenv": "^16.4.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}
